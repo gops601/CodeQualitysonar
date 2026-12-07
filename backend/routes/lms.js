@@ -8,6 +8,7 @@ const {
   getLmsStats,
   ssoLogin,
   ssoCallback,
+  ssoToken,
   getLmsPortalData
 } = require('../controllers/lmsController');
 const { protect, requireRole } = require('../middleware/authMiddleware');
@@ -24,6 +25,7 @@ router.get('/stats', ...adminGuard, getLmsStats);
 // SSO Authentication Flow
 router.get('/sso-login', ssoLogin);
 router.get('/sso-callback', ssoCallback);
+router.get('/sso-token', ssoToken);
 
 // Bidirectional Data Exchange Endpoint
 router.get('/portal-data', getLmsPortalData);

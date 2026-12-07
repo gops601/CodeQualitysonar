@@ -339,3 +339,48 @@ exports.getLmsPortalData = async (req, res, next) => {
     });
   } catch (err) { next(err); }
 };
+
+// GET /api/lms/sso-token?token=<JWT>
+// One-click sign-in from the ICTAK project portal. The token is an HS256 JWT signed with SSO_SHARED_SECRET
+// (claims: iss=ictak-pms, exp, email, name, studentId, batchNo, domain). Students only.
+exports.ssoToken = async (req, res) => {
+  const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+  const fail = (msg) => res.redirect(`${clientUrl}/login?sso_error=${encodeURIComponent(msg)}`);
+  try {
+    const secret = process.env.SSO_SHARED_SECRET;
+    if (!secret || secret.length < 32) return fail('Single sign-on is not configured');
+    let claims;
+    try {
+      claims = jwt.verify(String(req.query.token || ''), secret, { algorithms: ['HS256'], issuer: 'ictak-pms' });
+    } catch {
+      return fail('The sign-in link has expired. Open it again from the ICTAK portal.');
+    }
+    if (!claims.exp || claims.exp - Math.floor(Date.now() / 1000) > 600) return fail('Invalid sign-in link');
+    const email = String(claims.email || '').trim().toLowerCase();
+    if (!email || !claims.name) return fail('Missing identity details');
+
+    let user = await User.findOne({ email });
+    if (user && user.role !== 'student') return fail('Staff accounts sign in with their password');
+    if (user && user.isBlocked) return fail('Your account is blocked. Please contact the administrator.');
+    if (!user) {
+      user = await User.create({
+        role: 'student', name: claims.name, email,
+        studentId: claims.studentId || `STU-${Date.now().toString().slice(-6)}`,
+        batchNo: claims.batchNo || undefined, domain: claims.domain || undefined,
+        password: crypto.randomBytes(24).toString('hex'),   // never used: sign-in is through the ICTAK portal
+      });
+    } else {
+      user.name = claims.name;
+      if (claims.studentId) user.studentId = claims.studentId;
+      if (claims.batchNo) user.batchNo = claims.batchNo;
+      if (claims.domain) user.domain = claims.domain;
+      await user.save();
+    }
+    const payload = { id: user._id, name: user.name, email: user.email, role: user.role, username: user.username,
+                      studentId: user.studentId, batchNo: user.batchNo, domain: user.domain };
+    res.redirect(`${clientUrl}/login?sso_token=${signToken(user._id)}&sso_user=${encodeURIComponent(JSON.stringify(payload))}`);
+  } catch (err) {
+    console.error('SSO token error:', err);
+    fail('SSO execution error');
+  }
+};
