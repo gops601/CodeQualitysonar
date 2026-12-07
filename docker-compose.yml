@@ -1,0 +1,203 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CodeQuality Analyzer — Docker Compose
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── MongoDB ───────────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    container_name: codeq_mongo
+    ports:
+      - "127.0.0.1:27017:27017"
+    command: ["mongod", "--auth"]
+    env_file:
+      - ./backend/.env
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - codeq_net
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh -u $$MONGO_INITDB_ROOT_USERNAME -p $$MONGO_INITDB_ROOT_PASSWORD --eval 'db.adminCommand(\"ping\")'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Gitea (Local Git Server) ───────────────────────────────────────────────
+  gitea:
+    image: docker.gitea.com/gitea:latest
+    restart: unless-stopped
+    container_name: codeq_gitea
+    ports:
+      - "127.0.0.1:3080:3000"    # Web UI  → http://localhost:3080
+      - "127.0.0.1:2285:22"      # SSH Git (optional)
+    env_file:
+      - ./backend/.env
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__database__DB_TYPE=sqlite3
+      - GITEA__server__ROOT_URL=http://localhost:3080
+      - GITEA__server__HTTP_PORT=3000
+      - GITEA__server__DISABLE_SSH=false
+      - GITEA__server__SSH_PORT=2285
+      - GITEA__service__DISABLE_REGISTRATION=true
+      - GITEA__log__LEVEL=Warn
+      - GITEA__security__INSTALL_LOCK=true
+      - GITEA__security__SECRET_KEY=p4ss_Gitea_Secret_2026_CodeQuality
+    volumes:
+      - gitea_data:/data
+      - ./gitea-init.sh:/docker-entrypoint.d/gitea-init.sh
+    networks:
+      - codeq_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── PostgreSQL for SonarQube ──────────────────────────────────────────────
+  sonar_db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    container_name: codeq_sonar_db
+    env_file:
+      - ./backend/.env
+    environment:
+      - POSTGRES_USER=${SONAR_DB_USER:-sonar}
+      - POSTGRES_PASSWORD=${SONAR_DB_PASSWORD:-p4ss_SonarQube_DB_Secure_2026_CodeQuality}
+      - POSTGRES_DB=${SONAR_DB_NAME:-sonar}
+    volumes:
+      - sonar_db_data:/var/lib/postgresql/data
+    networks:
+      - codeq_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SONAR_DB_USER:-sonar} -d ${SONAR_DB_NAME:-sonar}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── SonarQube (Static Analysis) ───────────────────────────────────────────
+  sonarqube:
+    image: sonarqube:community
+    restart: unless-stopped
+    container_name: codeq_sonarqube
+    env_file:
+      - ./backend/.env
+    environment:
+      - SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true
+      - SONAR_JDBC_USERNAME=${SONAR_DB_USER:-sonar}
+      - SONAR_JDBC_PASSWORD=${SONAR_DB_PASSWORD:-p4ss_SonarQube_DB_Secure_2026_CodeQuality}
+      - SONAR_JDBC_URL=jdbc:postgresql://sonar_db:5432/${SONAR_DB_NAME:-sonar}
+    volumes:
+      - sonar_data:/opt/sonarqube/data
+      - sonar_extensions:/opt/sonarqube/extensions
+      - sonar_logs:/opt/sonarqube/logs
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    depends_on:
+      sonar_db:
+        condition: service_healthy
+    networks:
+      - codeq_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/api/system/status"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+
+  # ── SonarQube HTTPS Proxy ──────────────────────────────────────────────────
+  sonar_proxy:
+    build:
+      context: ./sonar-proxy
+      dockerfile: Dockerfile
+    image: codeq-sonar-proxy:latest
+    restart: unless-stopped
+    container_name: codeq_sonar_proxy
+    ports:
+      - "8443:443"
+    volumes:
+      - sonar_proxy_ssl:/etc/nginx/ssl
+    depends_on:
+      sonarqube:
+        condition: service_healthy
+    networks:
+      - codeq_net
+
+  # ── Backend API ───────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: codeq-backend:latest
+    restart: unless-stopped
+    container_name: codeq_backend
+    ports:
+      - "127.0.0.1:5005:5000"
+    env_file:
+      - ./backend/.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Reach ollama on host
+    volumes:
+      - reports_data:/app/sonarReport          # Persistent report storage
+      - /tmp/codeq_repos:/tmp/codeq_repos     # Temp clone directory
+      - ./backend/.env:/app/.env              # Mount host .env for automated token writing
+      - gitea_data:/gitea_data:ro             # Mount Gitea volume as read-only to read Gitea tokens
+    depends_on:
+      mongo:
+        condition: service_healthy
+      gitea:
+        condition: service_healthy
+      sonarqube:
+        condition: service_healthy
+    networks:
+      - codeq_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Frontend ───────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: codeq-frontend:latest
+    restart: unless-stopped
+    container_name: codeq_frontend
+    ports:
+      - "0.0.0.0:3010:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - codeq_net
+
+# ── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  codeq_net:
+    driver: bridge
+    name: codeq_net
+
+# ── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  mongo_data:
+    name: codeq_mongo_data
+  gitea_data:
+    name: codeq_gitea_data
+  reports_data:
+    name: codeq_reports_data
+  sonar_data:
+    name: codeq_sonar_data
+  sonar_extensions:
+    name: codeq_sonar_extensions
+  sonar_logs:
+    name: codeq_sonar_logs
+  sonar_db_data:
+    name: codeq_sonar_db_data
+  sonar_proxy_ssl:
+    name: codeq_sonar_proxy_ssl

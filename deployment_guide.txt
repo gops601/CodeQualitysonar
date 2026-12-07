@@ -1,0 +1,190 @@
+======================================================================
+CODEQUALITY ANALYZER: ENTERPRISE DEPLOYMENT & SECURITY GUIDE
+======================================================================
+
+This guide provides technical specifications, architecture layout, step-by-step
+installation instructions, and access details for the CodeQuality Analyzer
+MERN stack platform.
+
+----------------------------------------------------------------------
+1. SYSTEM ARCHITECTURE
+----------------------------------------------------------------------
+
+The platform is designed around a secure, containerized microservices architecture. 
+It isolates static code analysis and local code repositories within a private 
+Docker virtual bridge network (codeq_net), exposing only required services via 
+secure gateways.
+
++--------------------------------------------------------------------+
+|                         HOST MACHINE (PUBLIC)                      |
+|                                                                    |
+|  [Browser: App UI] http://localhost:3010                           |
+|  [Browser: SonarQube] https://localhost:8443                       |
++---------------------------------+----------------------------------+
+                                  |
+                                  v
++--------------------------------------------------------------------+
+|                  HOST MACHINE (LOCAL LOOPBACK ONLY)                |
+|                                                                    |
+|  [Gitea UI] http://localhost:3080                                  |
+|  [Backend API] http://localhost:5000                               |
++---------------------------------+----------------------------------+
+                                  |
+                                  v
++--------------------------------------------------------------------+
+|              DOCKER PRIVATE VIRTUAL NETWORK (codeq_net)            |
+|                                                                    |
+|  [Proxy] codeq_sonar_proxy:443                                     |
+|  [Backend Engine] codeq_backend:5000                               |
+|  [Gitea Git Server] codeq_gitea:3000                               |
+|  [SonarQube Scanner] codeq_sonarqube:9000                         |
+|                                                                    |
+|  Database Services:                                                |
+|  - Postgres: codeq_sonar_db:5432                                   |
+|  - MongoDB: codeq_mongo:27017                                      |
++---------------------------------+----------------------------------+
+                                  |
+                                  v
++--------------------------------------------------------------------+
+|                         HOST OS ENVIRONMENT                        |
+|                                                                    |
+|  [Ollama AI Server] http://host.docker.internal:11434              |
++--------------------------------------------------------------------+
+
+----------------------------------------------------------------------
+2. INFRASTRUCTURE REGISTRY & PORTS REFERENCE
+----------------------------------------------------------------------
+
+The following table documents all deployed images, container names, exposed host 
+ports, internal ports, and their network exposure bounds:
+
++----------------------+---------------------------------+---------------------+-----------------+-------------------+-------------------+
+| Service              | Docker Image                    | Container Name      | Host Port       | Internal Port     | Access Bound      |
++----------------------+---------------------------------+---------------------+-----------------+-------------------+-------------------+
+| Frontend Client      | codeq-frontend:latest           | codeq_frontend      | 3010            | 3000              | Public / Open     |
+| Backend API Engine   | codeq-backend:latest            | codeq_backend       | 127.0.0.1:5000  | 5000              | Loopback Only     |
+| MongoDB Database     | mongo:7                         | codeq_mongo         | 127.0.0.1:27017 | 27017             | Loopback Only     |
+| PostgreSQL Database  | postgres:15-alpine              | codeq_sonar_db      | None            | 5432              | Internal Network  |
+| SonarQube Scanner    | sonarqube:community             | codeq_sonarqube     | None            | 9000              | Internal Network  |
+| SonarQube HTTPS Proxy| codeq-sonar-proxy:latest        | codeq_sonar_proxy   | 8443            | 443               | Public / SSL Term |
+| Gitea Local Git      | docker.gitea.com/gitea:latest   | codeq_gitea         | 127.0.0.1:3080  | 3000              | Loopback Only     |
+|                      |                                 | 127.0.0.1:2285  | 22                |                   |                   |
++----------------------+---------------------------------+---------------------+-----------------+-------------------+-------------------+
+
+----------------------------------------------------------------------
+3. INSTALLATION & DEPLOYMENT PROCEDURE
+----------------------------------------------------------------------
+
+Prerequisites:
+1. Docker Desktop installed and running on the host system.
+2. Ollama AI Server installed on the host machine with the llama3.2 model:
+   $ ollama pull llama3.2
+3. WSL2 System Memory Allocation (Windows only):
+   SonarQube runs Elasticsearch internally, which requires high virtual memory
+   resources. Adjust WSL2 limits by running in host PowerShell/Cmd:
+   $ wsl -d docker-desktop sysctl -w vm.max_map_count=262144
+
+Execution Steps:
+1. Navigate to the project root directory:
+   $ cd d:\CodeQuality
+2. Build and launch all services in the background:
+   $ docker-compose up --build -d
+3. Wait approximately 1-2 minutes for databases, Gitea, and SonarQube to 
+   perform initialization sequences.
+
+----------------------------------------------------------------------
+4. ACCESS & LOGIN PROCEDURES
+----------------------------------------------------------------------
+
+I. Student / Faculty Web Application
+   - URL: http://localhost:3010
+   - Procedure: Direct connection. Faculty can log in immediately using seed 
+     credentials. Students can self-register using the "Register" button.
+
+II. SonarQube Technical Dashboard (HTTPS)
+   - URL: https://localhost:8443
+   - Procedure: 
+     1. Navigate to the URL in your browser.
+     2. Because the proxy container automatically generates a Self-Signed SSL/TLS
+        certificate for local security termination, your browser will display a 
+        warning page (e.g., "Your connection is not private").
+     3. Click Advanced / More Information and select Proceed to localhost (unsafe).
+     4. Log in using the admin credentials.
+
+III. Gitea Local Git server (HTTP)
+   - URL: http://localhost:3080
+   - Procedure: Accessible only on the host machine. Log in using Gitea admin 
+     credentials to manage organizations, student accounts, and repositories.
+
+----------------------------------------------------------------------
+5. SYSTEM CREDENTIALS DIRECTORY
+----------------------------------------------------------------------
+
+CAUTION: These credentials represent the hardened system state. Do not commit 
+modifications to public version control repositories.
+
++----------------------------------+------------------------------+------------------------------------------------------+---------------------------------------+
+| Resource / Database              | Username                     | Password                                             | Purpose / Scope                       |
++----------------------------------+------------------------------+------------------------------------------------------+---------------------------------------+
+| Faculty Pre-Seed Account         | faculty@college.edu          | Faculty@123                                          | Class Analytics Frontend Login        |
+| MongoDB Database                 | codeq_db_admin_sec_2026      | p4ss_Mongo_SuperSecured_v987654321_CodeQuality_9988  | Backend storage for users and reports |
+| SonarQube Database (Postgres)   | sonar_db_usr_sec_2026        | p4ss_SonarDB_SuperSecured_v765432109_CodeQuality_5544| SonarQube project schema storage      |
+| SonarQube Admin Console          | admin                        | p4ss_Sonar_SuperSecured_v876543210_CodeQuality_7766  | Static Analysis Metrics Config        |
+| Gitea Git Server Admin           | codeq_gitea_adm_sec_2026     | p4ss_Gitea_SuperSecured_v654321098_CodeQuality_3322  | Managing local Git repositories       |
++----------------------------------+------------------------------+------------------------------------------------------+---------------------------------------+
+
+----------------------------------------------------------------------
+6. EMBEDDED SECURITY HARDENING MEASURES
+----------------------------------------------------------------------
+
+This deployment implements the following enterprise-grade security hardening principles:
+
+1. Port Bind Isolation: Raw database ports (MongoDB, PostgreSQL) and raw server 
+   ports (SonarQube HTTP 9000) are unbound from host interfaces. They can only 
+   be reached internally inside the Docker network.
+2. Loopback Constraint: Local Git access (3080/2285) and database hooks are 
+   explicitly bound to 127.0.0.1. This blocks external machines on the local LAN 
+   from attempting intrusion.
+3. Automated Password Management: The backend automatically changes SonarQube's 
+   default admin/admin credentials to the custom hardened password on startup.
+4. Volume Token Exchange: Gitea auto-generates a secure API token during container 
+   setup and writes it to a shared volume. The backend fetches this token securely 
+   without exposing git server admin passwords to local scripts.
+5. SSL Termination: An Nginx proxy terminates incoming SonarQube client connections 
+   using high-strength SSL (TLS 1.2/1.3) protocols.
+
+----------------------------------------------------------------------
+7. SCANNING & TECHNICAL REPORTING WORKFLOW
+----------------------------------------------------------------------
+
+When a student submits their code, the platform coordinates analysis across 
+multiple components:
+
+  Student              Frontend              Backend              Gitea               Sonar             Ollama
+    |                     |                     |                   |                   |                  |
+    |--Submit Form ------>|                     |                   |                   |                  |
+    |                     |--POST /api/submit ->|                   |                   |                  |
+    |                     |<--Return 202 -------|                   |                   |                  |
+    |                     |                     |                   |                   |                  |
+    |                     |                     |== CLONING REPO ===|                   |                  |
+    |                     |                     |--Clone command -->|                   |                  |
+    |                     |                     |<--Cloned code ----|                   |                  |
+    |                     |                     |                   |                   |                  |
+    |                     |                     |== STATIC ANALYSIS ===================|                  |
+    |                     |                     |--sonar-scanner ---------------------->|                  |
+    |                     |                     |                                       |                  |
+    |                     |                     |== FETCH SCAN METRICS =================|                  |
+    |                     |                     |--GET /api/measures/component -------->|                  |
+    |                     |                     |<--Return metrics ---------------------|                  |
+    |                     |                     |--GET /api/issues/search ------------->|                  |
+    |                     |                     |<--Return issues & code snippet -------|                  |
+    |                     |                     |                   |                   |                  |
+    |                     |                     |== AI REPORT COMPILATION ================================>|
+    |                     |                     |--POST /api/chat (code snippet context) ----------------->|
+    |                     |                     |<--Return AI explanation & before/after fix --------------|
+    |                     |                     |                   |                   |                  |
+    |                     |                     |==persists reports to MongoDB & PDFKit |                  |
+    |                     |                     |                   |                   |                  |
+    |                     |<--Poll status ------|                   |                   |                  |
+    |                     |--Done ------------->|                   |                   |                  |
+    |<--Report display----|                     |                   |                   |                  |
